@@ -1,0 +1,12 @@
+name: test
+on: { push: { branches: [main] }, pull_request: }
+permissions: { contents: read }
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash -n scripts/sticky-comment.sh
+      - run: python3 -c "import yaml,sys; [yaml.safe_load(open(f)) for f in ('action.yml','examples/architecture.yml')]"
+      - name: sticky-comment picks create vs update
+        run: bash test/sticky-comment.test.sh

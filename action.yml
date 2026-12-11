@@ -1,0 +1,98 @@
+name: Quantangle architecture diagram
+description: Post (and keep updated) a sticky pull request comment with the before/after architecture diagram and drift summary.
+author: Quantangle
+branding: { icon: git-pull-request, color: purple }
+inputs:
+  api-key:
+    description: Quantangle API token (store it as a repository secret).
+    required: true
+  base:
+    description: Git ref to compare against. Defaults to the pull request base branch.
+    required: false
+    default: ""
+  path:
+    description: Directory to analyse (default is the repository root).
+    required: false
+    default: "."
+  fail-on-drift:
+    description: Fail the job when the architecture changed (default false; the comment is posted either way).
+    required: false
+    default: "false"
+  comment:
+    description: Post or update the sticky pull request comment.
+    required: false
+    default: "true"
+  cli-version:
+    description: Version of the quantangle npm package to run.
+    required: false
+    default: "latest"
+  api-url:
+    description: Quantangle API base URL.
+    required: false
+    default: https://quantangle.ai
+  github-token:
+    description: Token used to post the comment.
+    required: false
+    default: ${{ github.token }}
+outputs:
+  drifted:
+    description: "true when the architecture changed in this pull request."
+    value: ${{ steps.diff.outputs.drifted }}
+  summary:
+    description: Short drift summary.
+    value: ${{ steps.diff.outputs.summary }}
+  share-url:
+    description: Shareable link to the rendered diff.
+    value: ${{ steps.diff.outputs.share_url }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with: { node-version: "20" }
+    - name: Resolve base ref
+      id: base
+      shell: bash
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        EVENT_BASE: ${{ github.event.pull_request.base.ref }}
+      run: |
+        set -euo pipefail
+        ref="${INPUT_BASE:-}"
+        if [ -z "$ref" ]; then ref="origin/${EVENT_BASE:-main}"; fi
+        git fetch --no-tags --depth=1000 origin "${ref#origin/}" 2>/dev/null || true
+        echo "ref=$ref" >> "$GITHUB_OUTPUT"
+    - name: Diff architecture
+      id: diff
+      shell: bash
+      env:
+        QUANTANGLE_API_KEY: ${{ inputs.api-key }}
+        QUANTANGLE_API_URL: ${{ inputs.api-url }}
+        CLI_VERSION: ${{ inputs.cli-version }}
+        BASE_REF: ${{ steps.base.outputs.ref }}
+        TARGET: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        echo "::add-mask::$QUANTANGLE_API_KEY"
+        npx --yes "quantangle@${CLI_VERSION}" diff "$TARGET" --base "$BASE_REF" --json --comment-file "$RUNNER_TEMP/qt-comment.md" > "$RUNNER_TEMP/qt-diff.json"
+        {
+          echo "drifted=$(node -p "require('$RUNNER_TEMP/qt-diff.json').drifted")"
+          echo "summary=$(node -p "require('$RUNNER_TEMP/qt-diff.json').summary")"
+          echo "share_url=$(node -p "(require('$RUNNER_TEMP/qt-diff.json').share||{}).url||''")"
+        } >> "$GITHUB_OUTPUT"
+        cat "$RUNNER_TEMP/qt-comment.md" >> "$GITHUB_STEP_SUMMARY"
+    - name: Post or update sticky comment
+      if: ${{ inputs.comment == 'true' && github.event.pull_request.number }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+      run: bash "${{ github.action_path }}/scripts/sticky-comment.sh" "$RUNNER_TEMP/qt-comment.md"
+    - name: Fail on drift
+      if: ${{ inputs.fail-on-drift == 'true' && steps.diff.outputs.drifted == 'true' }}
+      shell: bash
+      env:
+        SUMMARY: ${{ steps.diff.outputs.summary }}
+      run: |
+        echo "::error::Architecture drift: ${SUMMARY}"
+        exit 1
